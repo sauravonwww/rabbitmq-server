@@ -30,6 +30,7 @@
 
          when_transient_nonexcl_is_not_permitted/1,
          when_transient_nonexcl_is_permitted_from_conf/1,
+         existing_transient_nonexcl_does_not_block_restart/1,
 
          when_queue_master_locator_is_permitted_from_conf/1,
          when_queue_master_locator_is_not_permitted_by_default/1
@@ -56,7 +57,8 @@ groups() ->
        set_policy_when_cmq_is_not_permitted_from_conf]},
      {transient_nonexcl_queues, [],
       [when_transient_nonexcl_is_not_permitted,
-       when_transient_nonexcl_is_permitted_from_conf]},
+       when_transient_nonexcl_is_permitted_from_conf,
+       existing_transient_nonexcl_does_not_block_restart]},
      {queue_master_locator, [],
       [when_queue_master_locator_is_permitted_from_conf,
        when_queue_master_locator_is_not_permitted_by_default]}
@@ -273,6 +275,57 @@ when_transient_nonexcl_is_permitted_from_conf(Config) ->
          Config, NodeA,
          ["Deprecated features: `transient_nonexcl_queues`: Feature `transient_nonexcl_queues` is deprecated",
           "Its use is permitted per the configuration"])).
+
+existing_transient_nonexcl_does_not_block_restart(Config) ->
+    [NodeA] = rabbit_ct_broker_helpers:get_node_configs(Config, nodename),
+
+    QName = list_to_binary(atom_to_list(?FUNCTION_NAME)),
+    QueueResource = rabbit_misc:r(<<"/">>, queue, QName),
+    Queue = amqqueue:new(QueueResource,
+                         none,
+                         false,
+                         false,
+                         none,
+                         [],
+                         <<"/">>,
+                         #{},
+                         rabbit_classic_queue),
+    ?assertMatch(
+       {new, _},
+       rabbit_ct_broker_helpers:rpc(
+         Config, NodeA, rabbit_queue_type, declare, [Queue, NodeA])),
+    ?assertMatch(
+       {ok, _},
+       rabbit_ct_broker_helpers:rpc(
+         Config, NodeA, rabbit_amqqueue, lookup, [QueueResource])),
+
+    ok = rabbit_ct_broker_helpers:restart_broker(Config, NodeA),
+
+    ?assertNot(
+       rabbit_ct_broker_helpers:rpc(
+         Config,
+         NodeA,
+         rabbit_deprecated_features,
+         is_permitted,
+         [transient_nonexcl_queues])),
+    ?assertEqual(
+       {error, not_found},
+       rabbit_ct_broker_helpers:rpc(
+         Config, NodeA, rabbit_amqqueue, lookup, [QueueResource])),
+
+    Ch = rabbit_ct_client_helpers:open_channel(Config, NodeA),
+    NewQName = <<QName/binary, "-new">>,
+    ?assertExit(
+       {{shutdown,
+         {connection_closing,
+          {server_initiated_close, 541,
+           <<"INTERNAL_ERROR - Feature `transient_nonexcl_queues` is "
+             "deprecated.", _/binary>>}}}, _},
+       amqp_channel:call(
+         Ch,
+         #'queue.declare'{queue = NewQName,
+                          durable = false,
+                          exclusive = false})).
 
 %% -------------------------------------------------------------------
 %% (x-)queue-master-locator

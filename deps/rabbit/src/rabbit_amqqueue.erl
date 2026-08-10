@@ -76,9 +76,6 @@
 -export([internal_declare/2, internal_delete/2, run_backing_queue/3,
          emit_consumers_local/3, internal_delete/3]).
 
-%% Deprecated feature callback.
--export([are_transient_nonexcl_used/1]).
-
 -include_lib("khepri/include/khepri.hrl").
 -include_lib("rabbit_common/include/rabbit.hrl").
 -include("amqqueue.hrl").
@@ -114,25 +111,8 @@
 -rabbit_deprecated_feature(
    {transient_nonexcl_queues,
     #{deprecation_phase => denied_by_default,
-      doc_url => "https://blog.rabbitmq.com/posts/2021/08/4.0-deprecation-announcements/#removal-of-transient-non-exclusive-queues",
-      callbacks => #{is_feature_used => {?MODULE, are_transient_nonexcl_used}}
+      doc_url => "https://blog.rabbitmq.com/posts/2021/08/4.0-deprecation-announcements/#removal-of-transient-non-exclusive-queues"
      }}).
-
-are_transient_nonexcl_used(_) ->
-    case rabbit_db:is_virgin_node() of
-        true ->
-            %% a virgin node can't have any queues and the check is performed before
-            %% metadata store is ready, so skip the query
-            false;
-        false ->
-            case rabbit_db_queue:list_transient() of
-                {ok, Queues} ->
-                    NonExclQueues = [Q || Q <- Queues, not is_exclusive(Q)],
-                    length(NonExclQueues) > 0;
-                {error, _} ->
-                    false
-            end
-    end.
 
 -define(CONSUMER_INFO_KEYS,
         [queue_name, channel_pid, consumer_tag, ack_required, prefetch_count,

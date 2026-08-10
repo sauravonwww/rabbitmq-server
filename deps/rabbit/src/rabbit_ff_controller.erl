@@ -1106,8 +1106,21 @@ check_required_and_enable(
     NodesWhereDisabled = list_nodes_where_feature_flag_is_disabled(
                            Inventory, FeatureName),
 
-    MarkDirectly = case RequireLevel of
-                       hard when ProvidedBy =:= rabbit ->
+    MarkDirectly = case {FeatureName, RequireLevel} of
+                       {transient_nonexcl_queues, _} ->
+                           %% Older nodes may still advertise an
+                           %% `is_feature_used' callback which prevents the
+                           %% queue owner from restarting and cleaning up its
+                           %% transient queues. No migration is needed before
+                           %% denying new declarations, so skip that callback.
+                           ?LOG_DEBUG(
+                              "Feature flags: `~s`: mark the deprecated "
+                              "feature as denied without checking if it is "
+                              "currently used",
+                              [FeatureName],
+                              #{domain => ?RMQLOG_DOMAIN_FEAT_FLAGS}),
+                           true;
+                       {_, hard} when ProvidedBy =:= rabbit ->
                            ?LOG_DEBUG(
                               "Feature flags: `~s`: the feature flag is "
                               "required on some nodes; list virgin nodes "
@@ -1126,7 +1139,7 @@ check_required_and_enable(
                                      end
                              end, NodesWhereDisabled),
                            VirginNodesWhereDisabled =:= NodesWhereDisabled;
-                       hard when ProvidedBy =/= rabbit ->
+                       {_, hard} when ProvidedBy =/= rabbit ->
                            %% A plugin can be enabled/disabled at runtime and
                            %% between restarts. Thus we have no way to
                            %% distinguish a newly enabled plugin from a plugin
@@ -1165,9 +1178,8 @@ check_required_and_enable(
             update_feature_state_and_enable(Inventory, FeatureName);
         true ->
             ?LOG_DEBUG(
-               "Feature flags: `~s`: all nodes where the feature flag is "
-               "disabled are virgin, we can directly mark it as enabled "
-               "there",
+               "Feature flags: `~s`: directly mark it as enabled on nodes "
+               "where it is disabled",
                [FeatureName],
                #{domain => ?RMQLOG_DOMAIN_FEAT_FLAGS}),
             mark_as_enabled_on_nodes(

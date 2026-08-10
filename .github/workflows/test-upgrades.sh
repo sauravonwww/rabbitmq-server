@@ -67,6 +67,82 @@ case "$scenario" in
 		wait
 		;;
 
+	transient_nonexclusive_queue)
+		cat > transient-nonexclusive-definitions.json <<-'EOF'
+		{
+		  "rabbit_version": "4.2.0",
+		  "queues": [
+		    {
+		      "arguments": {"x-queue-type": "classic"},
+		      "auto_delete": false,
+		      "durable": false,
+		      "name": "transient-nonexclusive",
+		      "vhost": "/"
+		    }
+		  ]
+		}
+		EOF
+
+		if [ "$node_count" -eq 3 ]; then
+			queue_node=rabbit-3
+		else
+			queue_node=rabbit-1
+		fi
+
+		echo "=== Declare a transient non-exclusive classic queue on $queue_node"
+		$old_rabbitmqctl -n "$queue_node" import_definitions \
+			transient-nonexclusive-definitions.json
+		queues=$($old_rabbitmqctl -n "$queue_node" list_queues name durable)
+		printf '%s\n' "$queues" | grep -qE '^transient-nonexclusive\s+false$'
+
+		if [ "$node_count" -eq 3 ]; then
+			echo "=== Upgrade two nodes and leave the queue owner on 4.2"
+			$make -C "$new_dist" restart-cluster NODES=2
+
+			queues=$($new_rabbitmqctl -n rabbit-1 list_queues name durable)
+			printf '%s\n' "$queues" | grep -qE '^transient-nonexclusive\s+false$'
+
+			new_node_state=$($new_rabbitmqctl -n rabbit-1 eval \
+				'rabbit_deprecated_features:is_permitted(transient_nonexcl_queues).')
+			old_node_state=$($old_rabbitmqctl -n rabbit-3 eval \
+				'rabbit_deprecated_features:is_permitted(transient_nonexcl_queues).')
+			printf '%s\n' "$new_node_state" | tail -n 1 | grep -qx false
+			printf '%s\n' "$old_node_state" | tail -n 1 | grep -qx false
+
+			new_node_declare=$($new_rabbitmqctl -n rabbit-1 eval \
+				'rabbit_amqqueue:declare(rabbit_misc:r(<<"/">>, queue, <<"transient-nonexclusive-new-node">>), false, false, [], none, <<"upgrade-test">>).')
+			old_node_declare=$($old_rabbitmqctl -n rabbit-3 eval \
+				'rabbit_amqqueue:declare(rabbit_misc:r(<<"/">>, queue, <<"transient-nonexclusive-old-node">>), false, false, [], none, <<"upgrade-test">>).')
+			printf '%s\n' "$new_node_declare" | grep -q 'protocol_error,internal_error'
+			printf '%s\n' "$new_node_declare" | grep -q 'transient_nonexcl_queues'
+			printf '%s\n' "$old_node_declare" | grep -q 'protocol_error,internal_error'
+			printf '%s\n' "$old_node_declare" | grep -q 'transient_nonexcl_queues'
+		fi
+
+		echo "=== Complete the upgrade"
+		$make -C "$new_dist" restart-cluster
+
+		echo "=== Ensure the old transient non-exclusive queue was deleted"
+		queues=$($new_rabbitmqctl -n rabbit-1 list_queues name)
+		if printf '%s\n' "$queues" | grep -qE '^transient-nonexclusive$'; then
+			echo "ERROR: transient non-exclusive queue survived its owner restart" >&2
+			exit 1
+		fi
+
+		echo "=== Ensure a new transient non-exclusive queue is rejected"
+		feature_state=$($new_rabbitmqctl -n rabbit-1 eval \
+			'rabbit_deprecated_features:is_permitted(transient_nonexcl_queues).')
+		printf '%s\n' "$feature_state" | tail -n 1 | grep -qx false
+		declare_result=$($new_rabbitmqctl -n rabbit-1 eval \
+			'rabbit_amqqueue:declare(rabbit_misc:r(<<"/">>, queue, <<"transient-nonexclusive-after-upgrade">>), false, false, [], none, <<"upgrade-test">>).')
+		printf '%s\n' "$declare_result" | grep -q 'protocol_error,internal_error'
+		printf '%s\n' "$declare_result" | grep -q 'transient_nonexcl_queues'
+		queues=$($new_rabbitmqctl -n rabbit-1 list_queues name)
+		if printf '%s\n' "$queues" | grep -qE '^transient-nonexclusive-after-upgrade$'; then
+			echo "ERROR: rejected transient non-exclusive queue exists" >&2
+			exit 1
+		fi
+		;;
 	10k_queues_import)
 		# Import 10k classic queues
 		echo "=== Import 10k classic queues"
